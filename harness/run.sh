@@ -341,19 +341,23 @@ case "$url" in
     emit_code 200
     exit 0 ;;
 esac
-if [[ "$url" =~ ^http://10\.120\.[0-9]+\.[0-9]+:8787/ready$ ]]; then
+if [[ "$url" =~ ^https://10\.120\.[0-9]+\.[0-9]+/ready$ ]]; then
   if [[ -f "$HS/ready_fail" || ! -f "$HS/stack_running" ]]; then emit_code 000; exit 7; fi
   emit_body '{"status":"ready"}'; emit_code 200; exit 0
 fi
-if [[ "$url" =~ ^http://10\.120\.[0-9]+\.[0-9]+:8787/$ ]]; then
+if [[ "$url" =~ ^https://10\.120\.[0-9]+\.[0-9]+/$ ]]; then
   if [[ -f "$HS/root_fail" || ! -f "$HS/stack_running" ]]; then emit_code 000; exit 7; fi
   emit_body '<!doctype html><html><head><title>OpenPencil</title></head><body>Welcome to OpenPencil</body></html>'
   emit_code 200; exit 0
 fi
-if [[ "$url" =~ ^http://10\.120\.[0-9]+\.[0-9]+:8787/manifest\.webmanifest$ ]]; then
+if [[ "$url" =~ ^https://10\.120\.[0-9]+\.[0-9]+/manifest\.webmanifest$ ]]; then
   if [[ -f "$HS/manifest_fail" || ! -f "$HS/stack_running" ]]; then emit_code 000; exit 7; fi
   emit_body '{"name":"OpenPencil","short_name":"OpenPencil","display":"standalone"}'
   emit_code 200; exit 0
+fi
+if [[ "$url" =~ ^https://10\.120\.[0-9]+\.[0-9]+:8333/$ ]]; then
+  if [[ -f "$HS/s3_fail" || ! -f "$HS/stack_running" ]]; then emit_code 000; exit 7; fi
+  emit_code 403; exit 0
 fi
 echo "curl mock: unerwartete URL: ${url:-<leer>}" >&2
 exit 22
@@ -530,6 +534,9 @@ case "$sub" in
         /bin/grep -q 'ghcr.io/open-pencil/cloud:' "$cwd/docker-compose.yml" || exit 15
         /bin/grep -q 'postgres:17-alpine' "$cwd/docker-compose.yml" || exit 15
         /bin/grep -q 'seaweedfs' "$cwd/docker-compose.yml" || exit 15
+        /bin/grep -q 'caddy:2' "$cwd/docker-compose.yml" || exit 15
+        [[ -f "$cwd/Caddyfile" ]] || { echo "Caddyfile fehlt" >&2; exit 15; }
+        [[ -f "$cwd/tls/server.crt" ]] || { echo "tls/server.crt fehlt" >&2; exit 15; }
         exit 0 ;;
       pull)
         if [[ -f "$HS/pull_fail" ]]; then
@@ -727,8 +734,10 @@ t "Standard-Installation (non-interactive, Defaults)"
 reset_state
 ec=$(run_installer --non-interactive --id 150); assert_exit 0 "$ec"
 assert_out "erfolgreich installiert"
-assert_out "http://10.120.5.42:8787/"
+assert_out "https://10.120.5.42/"
 assert_out "Mailfänger: http://10.120.5.42:8025/"
+assert_out "S3-Speicher: https://10.120.5.42:8333"
+assert_out "TLS       : selbstsigniert"
 assert_out "CTID      : 150"
 assert_out "enrollment=approval"
 assert_out "2 vCPU, 4096 MB RAM, 16 GB Disk"
@@ -737,8 +746,8 @@ assert_out "-- --update --id 150"
 assert_out "-- --status --id 150"
 assert_out "-- --uninstall --id 150 --yes"
 assert_out "Update    : bash -c"
-assert_out "openpencil-admin approve DEINE@MAIL.DE"
-assert_out "openpencil-admin grant DEINE@MAIL.DE"
+assert_out "/usr/local/bin/openpencil-admin approve DEINE@MAIL.DE"
+assert_out "/usr/local/bin/openpencil-admin grant DEINE@MAIL.DE"
 assert_out "Hinweis:"; assert_out "Mailpit"
 assert_fcontains "$HS/ct_150.create" "--hostname openpencil"
 assert_fcontains "$HS/ct_150.create" "--unprivileged 1"
@@ -755,7 +764,7 @@ assert_file "$ENV_MOCK"
 assert_no_file "$MK/opt/openpencil/smtp.env"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_CLOUD_VERSION=0.19.0"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_ENROLLMENT=approval"
-assert_fcontains "$ENV_MOCK" "OPENPENCIL_PUBLIC_URL=http://10.120.5.42:8787"
+assert_fcontains "$ENV_MOCK" "OPENPENCIL_PUBLIC_URL=https://10.120.5.42"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_SMTP_HOST="
 assert_no_fcontains "$ENV_MOCK" "replace-with"
 if /bin/grep -qE '^BETTER_AUTH_SECRET=[0-9a-f]{64}$' "$ENV_MOCK"; then pass "BETTER_AUTH_SECRET 64 hex generiert"; else fail "BETTER_AUTH_SECRET fehlt/falsch"; fi
@@ -764,18 +773,25 @@ if /bin/grep -qE '^S3_ACCESS_KEY_ID=op.{16,}$' "$ENV_MOCK"; then pass "S3-Access
 if /bin/grep -qE '^S3_SECRET_ACCESS_KEY=.{30,}$' "$ENV_MOCK"; then pass "S3-Secret generiert"; else fail "S3-Secret fehlt"; fi
 if [[ "$(stat -c '%a' "$ENV_MOCK" 2>/dev/null)" == "600" ]]; then pass ".env Rechte 600"; else fail ".env Rechte nicht 600"; fi
 assert_same_file "$COMPOSE_MOCK" "$ROOT/deploy/docker-compose.yml"
+assert_same_file "$MK/opt/openpencil/Caddyfile" "$ROOT/deploy/Caddyfile"
+assert_file "$MK/opt/openpencil/tls/server.crt"
+assert_file "$MK/opt/openpencil/tls/server.key"
+assert_file "$MK/opt/openpencil/tls/ca.crt"
+assert_fcontains "$MK/opt/openpencil/tls/.marker" "10.120.5.42|openpencil"
+if openssl x509 -in "$MK/opt/openpencil/tls/server.crt" -noout -text 2>/dev/null | grep -q 'IP Address:10.120.5.42'; then pass "Zertifikat SAN IP 10.120.5.42"; else fail "Zertifikat SAN fehlt"; fi
+if openssl verify -CAfile "$MK/opt/openpencil/tls/ca.crt" "$MK/opt/openpencil/tls/server.crt" >/dev/null 2>&1; then pass "Server-Zertifikat von lokaler CA signiert"; else fail "Zertifikatskette ungültig"; fi
 assert_file "$TOML_MOCK"
 assert_fcontains "$TOML_MOCK" 'schema_version = 2'
-assert_fcontains "$TOML_MOCK" 'public_url = "http://10.120.5.42:8787"'
-assert_fcontains "$TOML_MOCK" 'endpoint = "http://10.120.5.42:8333"'
+assert_fcontains "$TOML_MOCK" 'public_url = "https://10.120.5.42"'
+assert_fcontains "$TOML_MOCK" 'endpoint = "https://10.120.5.42:8333"'
 assert_fcontains "$TOML_MOCK" 'mode = "approval"'
 assert_fcontains "$TOML_MOCK" 'transport = "smtp"'
 assert_fcontains "$TOML_MOCK" 'from = "OpenPencil Cloud <cloud@localhost>"'
 assert_fcontains "$TOML_MOCK" 'host = "mailpit"'
 assert_fcontains "$TOML_MOCK" 'port = 1025'
 assert_fcontains "$TOML_MOCK" 'secure = false'
-sed -e 's|%%PUBLIC_URL%%|http://10.120.5.42:8787|g' \
-    -e 's|%%S3_ENDPOINT%%|http://10.120.5.42:8333|g' \
+sed -e 's|%%PUBLIC_URL%%|https://10.120.5.42|g' \
+    -e 's|%%S3_ENDPOINT%%|https://10.120.5.42:8333|g' \
     -e 's|%%ENROLLMENT%%|approval|g' \
     -e 's|%%EMAIL_FROM%%|OpenPencil Cloud <cloud@localhost>|g' \
     -e 's|%%SMTP_HOST%%|mailpit|g' \
@@ -800,8 +816,10 @@ assert_calls 1 "systemctl restart openpencil"
 assert_calls 1 "docker compose pull"
 assert_file "$HS/stack_running"
 if [[ "$(cat "$HS/ct_150.status" 2>/dev/null)" == "running" ]]; then pass "CT 150 running"; else fail "CT 150 nicht running"; fi
-assert_out "Oberfläche: http://10.120.5.42:8787/ → HTTP 200"
-assert_out "PWA-Manifest: http://10.120.5.42:8787/manifest.webmanifest → HTTP 200"
+assert_out "Health-Check: https://10.120.5.42/ready → HTTP 200"
+assert_out "Oberfläche: https://10.120.5.42/ → HTTP 200"
+assert_out "PWA-Manifest: https://10.120.5.42/manifest.webmanifest → HTTP 200"
+assert_out "S3-Endpoint: https://10.120.5.42:8333/ → HTTP 403"
 
 # ════════════════ C. Optionen ════════════════
 t "Installation mit allen Optionen"
@@ -832,7 +850,7 @@ assert_fcontains "$ENV_MOCK" "OPENPENCIL_CLOUD_SMTP_USER=mailer"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_CLOUD_SMTP_PASSWORD=SmTpPass123"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_CLOUD_VERSION=0.18.0"
 assert_fcontains "$TOML_MOCK" 'public_url = "https://design.example.de"'
-assert_fcontains "$TOML_MOCK" 'endpoint = "http://10.120.5.43:8333"'
+assert_fcontains "$TOML_MOCK" 'endpoint = "https://10.120.5.43:8333"'
 assert_fcontains "$TOML_MOCK" 'mode = "open"'
 assert_fcontains "$TOML_MOCK" 'from = "OpenPencil <design@example.de>"'
 assert_fcontains "$TOML_MOCK" 'host = "smtp.example.de"'
@@ -1003,10 +1021,11 @@ reset_state
 ec=$(run_installer --non-interactive --id 150); assert_exit 0 "$ec"
 echo "10.120.5.99" > "$HS/ct_ip"
 ec=$(run_installer --non-interactive --update --id 150); assert_exit 0 "$ec"
-assert_fcontains "$TOML_MOCK" 'public_url = "http://10.120.5.99:8787"'
-assert_fcontains "$TOML_MOCK" 'endpoint = "http://10.120.5.99:8333"'
-assert_fcontains "$ENV_MOCK" "OPENPENCIL_PUBLIC_URL=http://10.120.5.99:8787"
-assert_out "http://10.120.5.99:8787/"
+assert_fcontains "$TOML_MOCK" 'public_url = "https://10.120.5.99"'
+assert_fcontains "$TOML_MOCK" 'endpoint = "https://10.120.5.99:8333"'
+assert_fcontains "$ENV_MOCK" "OPENPENCIL_PUBLIC_URL=https://10.120.5.99"
+assert_out "https://10.120.5.99/"
+if openssl x509 -in "$MK/opt/openpencil/tls/server.crt" -noout -text 2>/dev/null | grep -q 'IP Address:10.120.5.99'; then pass "Zertifikat nach IP-Wechsel neu (SAN 10.120.5.99)"; else fail "Zertifikat nicht aktualisiert"; fi
 
 t "Update: Release-API nicht erreichbar → Fallback"
 reset_state
@@ -1057,7 +1076,8 @@ assert_out "Service   : active"
 assert_out "HTTP      : 200"
 assert_out "Version   : 0.19.0"
 assert_out "enrollment=approval"
-assert_out "URL       : http://10.120.5.42:8787"
+assert_out "URL       : https://10.120.5.42"
+assert_out "HTTP      : 200 → https://10.120.5.42/ready"
 
 t "Status: CT gestoppt → exit 1"
 echo "stopped" > "$HS/ct_150.status"

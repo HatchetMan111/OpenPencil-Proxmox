@@ -1,0 +1,19 @@
+# TLS-Terminierung für OpenPencil Cloud (Editor/Portal auf 443) und den
+# S3-Endpoint (SeaweedFS auf 8333). Der Editor akzeptiert Cloud-Server nur
+# über HTTPS (oder localhost); der Browser braucht für Presigned-Uploads HTTPS
+# auf dem S3-Endpoint. Zertifikat: ./tls/server.crt (SAN = CT-IP + Hostname,
+# signiert von der lokalen CA ./tls/ca.crt).
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://:443 {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+	reverse_proxy openpencil:8787
+}
+
+https://:8333 {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+	reverse_proxy openpencil:8333
+}

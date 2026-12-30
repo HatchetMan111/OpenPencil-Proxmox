@@ -1,8 +1,9 @@
 # OpenPencil Cloud – Docker-Compose-Stack für den Proxmox-Installer.
 # Vorlage: packages/cloud/deploy/compose.self-hosted.yml aus
 # https://github.com/open-pencil/open-pencil (Apache-2.0, Copyright 2026 Danila Poyarkov
-# and OpenPencil contributors). Angepasst: feste Ports fürs LAN, eigene Secrets,
-# Mailpit-UI von außen erreichbar (Verifikationsmails), benannte Volumes.
+# and OpenPencil contributors). Angepasst: HTTPS über Caddy (443/8333) mit
+# selbstsigniertem Zertifikat, eigene Secrets, Mailpit-UI im LAN erreichbar
+# (Verifikationsmails), benannte Volumes.
 # Version und Secrets kommen aus .env (Rechte 600).
 name: openpencil-cloud
 
@@ -23,11 +24,23 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET in .env setzen}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID in .env setzen}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY in .env setzen}
-    ports:
-      - '8787:8787'
-      - '8333:8333'
     volumes:
       - ./openpencil-cloud.toml:/etc/openpencil/openpencil-cloud.toml:ro
+    restart: unless-stopped
+
+  # HTTPS für Editor/Portal (443) und S3-Endpoint (8333): Der Editor verbindet
+  # sich nur mit HTTPS-Servern (oder localhost), Browser laden Presigned-URLs
+  # nur aus HTTPS-Seiten. Zertifikat siehe ./tls/ (vom Installer erzeugt).
+  caddy:
+    image: caddy:2.10.2-alpine
+    depends_on:
+      - openpencil
+    ports:
+      - '443:443'
+      - '8333:8333'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
     restart: unless-stopped
 
   seaweedfs:

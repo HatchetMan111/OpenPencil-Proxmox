@@ -10,9 +10,11 @@
 #  S3-kompatiblem Speicher, Teilen, Live-Zusammenarbeit, Admin-Seiten).
 #  Stack: Docker CE + Compose mit dem offiziellen Image
 #  ghcr.io/open-pencil/cloud:<version> (gepinnt auf das letzte stabile Release,
-#  Fallback 0.19.0), PostgreSQL 17, SeaweedFS (S3, Port 8333), Mailpit
-#  (Mailfänger, UI Port 8025) und aws-cli (legt den Bucket an). Web-UI auf
-#  Port 8787. Der Server migriert die Datenbank beim Start; Health: GET /ready.
+#  Fallback 0.19.0), PostgreSQL 17, SeaweedFS (S3), Mailpit (Mailfänger, UI
+#  Port 8025), aws-cli (legt den Bucket an) und Caddy als TLS-Proxy. HTTPS auf
+#  Port 443 (Editor/Portal) und 8333 (S3-Endpoint) mit selbstsigniertem
+#  Zertifikat (CA: /opt/openpencil/tls/ca.crt) – der Editor verbindet sich nur
+#  mit HTTPS-Servern. Der Server migriert die DB beim Start; Health: GET /ready.
 #
 #  Aufruf (auf dem Proxmox-Host als root):
 #    bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/OpenPencil-Proxmox/main/install/openpencil.sh)"
@@ -38,6 +40,7 @@ FALLBACK_VERSION="0.19.0"
 APP_DIR="/opt/openpencil"
 SERVICE_NAME="openpencil"
 APP_PORT=8787
+HTTPS_PORT=443
 S3_PORT=8333
 MAILPIT_PORT=8025
 HEALTH_PATH="/ready"
@@ -193,7 +196,7 @@ Ressourcen / Container:
 
 OpenPencil-Konfiguration:
   --enrollment MODE    Wer ein Konto bekommt: approval (Default, Admin gibt frei), open, closed
-  --public-url URL     Externe Adresse des Servers (Default: http://<CT-IP>:${APP_PORT})
+  --public-url URL     Externe Adresse des Servers (Default: https://<CT-IP>)
   --smtp-host HOST     Eigener SMTP-Versand statt Mailpit (zusammen mit --smtp-from)
   --smtp-port PORT     SMTP-Port (Default: 587)
   --smtp-user USER     SMTP-Benutzer (optional)
@@ -208,10 +211,11 @@ Umgebungsvariablen: CTID CPU RAM MEMORY DISK SWAP STORAGE TEMPLATE_STORAGE BRIDG
 
 Ablauf nach dem Paste: Storage-/Template-Wahl → unprivilegierter Debian-13-LXC
 (nesting=1,keyctl=1,onboot=1) → Docker CE aus dem offiziellen Debian-Repo →
-Compose-Stack in ${APP_DIR} (OpenPencil Cloud, PostgreSQL, SeaweedFS, Mailpit) →
-systemd-Unit ${SERVICE_NAME} → Verifikation (GET ${HEALTH_PATH} + Oberfläche + Manifest).
+TLS-Zertifikat (lokale CA) → Compose-Stack in ${APP_DIR} (OpenPencil Cloud,
+PostgreSQL, SeaweedFS, Mailpit, Caddy auf 443/8333) → systemd-Unit ${SERVICE_NAME} →
+Verifikation (HTTPS: ${HEALTH_PATH} + Oberfläche + Manifest + S3-Endpoint).
 Erstes Konto: im Browser registrieren, Mail über Mailpit bestätigen, dann auf dem
-Host per "pct exec <ID> -- openpencil-admin approve|grant <E-Mail>" freischalten.
+Host per "pct exec <ID> -- /usr/local/bin/openpencil-admin approve|grant <E-Mail>" freischalten.
 
 Beispiele:
   ${ONE_LINER} -- --non-interactive --id 150
@@ -703,8 +707,9 @@ cat <<'YAML'
 # OpenPencil Cloud – Docker-Compose-Stack für den Proxmox-Installer.
 # Vorlage: packages/cloud/deploy/compose.self-hosted.yml aus
 # https://github.com/open-pencil/open-pencil (Apache-2.0, Copyright 2026 Danila Poyarkov
-# and OpenPencil contributors). Angepasst: feste Ports fürs LAN, eigene Secrets,
-# Mailpit-UI von außen erreichbar (Verifikationsmails), benannte Volumes.
+# and OpenPencil contributors). Angepasst: HTTPS über Caddy (443/8333) mit
+# selbstsigniertem Zertifikat, eigene Secrets, Mailpit-UI im LAN erreichbar
+# (Verifikationsmails), benannte Volumes.
 # Version und Secrets kommen aus .env (Rechte 600).
 name: openpencil-cloud
 
@@ -725,11 +730,23 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET in .env setzen}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID in .env setzen}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY in .env setzen}
-    ports:
-      - '8787:8787'
-      - '8333:8333'
     volumes:
       - ./openpencil-cloud.toml:/etc/openpencil/openpencil-cloud.toml:ro
+    restart: unless-stopped
+
+  # HTTPS für Editor/Portal (443) und S3-Endpoint (8333): Der Editor verbindet
+  # sich nur mit HTTPS-Servern (oder localhost), Browser laden Presigned-URLs
+  # nur aus HTTPS-Seiten. Zertifikat siehe ./tls/ (vom Installer erzeugt).
+  caddy:
+    image: caddy:2.10.2-alpine
+    depends_on:
+      - openpencil
+    ports:
+      - '443:443'
+      - '8333:8333'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
     restart: unless-stopped
 
   seaweedfs:
@@ -800,6 +817,31 @@ volumes:
   openpencil-storage:
     name: openpencil-storage
 YAML
+}
+
+
+caddyfile_template() {
+cat <<'CADDY'
+# TLS-Terminierung für OpenPencil Cloud (Editor/Portal auf 443) und den
+# S3-Endpoint (SeaweedFS auf 8333). Der Editor akzeptiert Cloud-Server nur
+# über HTTPS (oder localhost); der Browser braucht für Presigned-Uploads HTTPS
+# auf dem S3-Endpoint. Zertifikat: ./tls/server.crt (SAN = CT-IP + Hostname,
+# signiert von der lokalen CA ./tls/ca.crt).
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://:443 {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+	reverse_proxy openpencil:8787
+}
+
+https://:8333 {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+	reverse_proxy openpencil:8333
+}
+CADDY
 }
 
 toml_template() {
@@ -1139,6 +1181,37 @@ systemctl restart openpencil
 SCRIPT
 }
 
+ensure_tls_inner() {
+  CURRENT_STAGE="TLS-Zertifikat"
+  ct_run "$APP_DIR" "$CT_IP" "$APP_SLUG" <<'SCRIPT'
+set -Eeuo pipefail
+export PATH="${PATH}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+APP_DIR="$1"; IP="$2"; SLUG="$3"
+dir="$APP_DIR/tls"
+mkdir -p "$dir"
+chmod 755 "$dir"
+marker="$IP|$SLUG"
+if [ -s "$dir/server.crt" ] && [ -s "$dir/server.key" ] && [ -s "$dir/ca.crt" ] && [ "$(cat "$dir/.marker" 2>/dev/null || true)" = "$marker" ]; then
+  chmod 644 "$dir/ca.crt" "$dir/server.crt" "$dir/server.key" "$dir/.marker"
+  echo ">>> TLS-Zertifikat unverändert (${marker})"
+else
+  cd "$dir"
+  rm -f ca.key ca.srl server.csr ext.cnf
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 3650 \
+    -subj "/CN=OpenPencil Local CA" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj "/CN=${IP}" >/dev/null 2>&1
+  printf 'subjectAltName=IP:%s,DNS:%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$IP" "$SLUG" > ext.cnf
+  openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out server.crt -days 3650 -extfile ext.cnf >/dev/null 2>&1
+  rm -f ca.key ca.srl server.csr ext.cnf
+  printf '%s\n' "$marker" > .marker
+  chmod 644 ca.crt server.crt server.key .marker
+  echo ">>> TLS-Zertifikat für ${IP} erzeugt (CA: ${dir}/ca.crt)"
+fi
+SCRIPT
+}
+
 install_helpers_inner() {
   CURRENT_STAGE="Helfer-Skripte"
   local admin backup
@@ -1167,13 +1240,14 @@ verify() {
     ok=0
   fi
 
+  # TLS ist selbstsigniert (lokale CA) → curl -k für die Installer-Checks.
   for (( i = 1; i <= 90; i++ )); do
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}${HEALTH_PATH}" 2>/dev/null || true)
+    code=$(curl -ks -o /dev/null -w '%{http_code}' --max-time 10 "https://${CT_IP}${HEALTH_PATH}" 2>/dev/null || true)
     [[ "$code" == "200" ]] && { health=1; break; }
     sleep 2
   done
   if (( health )); then
-    msg_ok "Health-Check: http://${CT_IP}:${APP_PORT}${HEALTH_PATH} → HTTP 200"
+    msg_ok "Health-Check: https://${CT_IP}${HEALTH_PATH} → HTTP 200"
   else
     msg_err "Health-Check antwortet nach 180 s nicht (letzter HTTP-Code: ${code:-000})."
     ok=0
@@ -1181,17 +1255,22 @@ verify() {
 
   if (( health )); then
     # Browser senden Accept: text/html – ohne diesen Header liefert / den API-404 (Editor-Fallback nur für HTML).
-    root_code=$(curl -sL -H "Accept: text/html" -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/" 2>/dev/null || true)
+    root_code=$(curl -ksL -H "Accept: text/html" -o /dev/null -w '%{http_code}' --max-time 10 "https://${CT_IP}/" 2>/dev/null || true)
     case "$root_code" in
-      200) msg_ok "Oberfläche: http://${CT_IP}:${APP_PORT}/ → HTTP 200" ;;
+      200) msg_ok "Oberfläche: https://${CT_IP}/ → HTTP 200" ;;
       *) msg_err "Oberfläche antwortet mit HTTP ${root_code:-000} (erwartet 200)."; ok=0 ;;
     esac
-    manifest_code=$(curl -sL -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/manifest.webmanifest" 2>/dev/null || true)
+    manifest_code=$(curl -ksL -o /dev/null -w '%{http_code}' --max-time 10 "https://${CT_IP}/manifest.webmanifest" 2>/dev/null || true)
     if [[ "$manifest_code" == "200" ]]; then
-      msg_ok "PWA-Manifest: http://${CT_IP}:${APP_PORT}/manifest.webmanifest → HTTP 200"
+      msg_ok "PWA-Manifest: https://${CT_IP}/manifest.webmanifest → HTTP 200"
     else
       msg_warn "PWA-Manifest antwortet mit HTTP ${manifest_code:-000} – evtl. Upstream-Änderung, Oberfläche trotzdem prüfen."
     fi
+    s3_code=$(curl -ks -o /dev/null -w '%{http_code}' --max-time 10 "https://${CT_IP}:${S3_PORT}/" 2>/dev/null || true)
+    case "$s3_code" in
+      403|200) msg_ok "S3-Endpoint: https://${CT_IP}:${S3_PORT}/ → HTTP ${s3_code} (ohne Signatur erwartet)" ;;
+      *) msg_warn "S3-Endpoint antwortet mit HTTP ${s3_code:-000} (erwartet 403 ohne Signatur) – Uploads prüfen." ;;
+    esac
   fi
 
   if (( ! ok )); then
@@ -1215,9 +1294,11 @@ summary() {
 
   printf '\n'
   msg_ok "${APP_NAME} wurde erfolgreich installiert."
-  printf '  URL       : %s%s/%s\n' "$GN" "${PUBLIC_URL:-http://${CT_IP}:${APP_PORT}}" "$CL"
+  printf '  URL       : %s%s/%s\n' "$GN" "${PUBLIC_URL:-https://${CT_IP}}" "$CL"
   printf '  Mailfänger: http://%s:%s/  (Mailpit – Verifikationsmails, kein Login)\n' "$CT_IP" "$MAILPIT_PORT"
-  printf '  S3-Speicher: http://%s:%s  (SeaweedFS, für Browser-Uploads; nur LAN)\n' "$CT_IP" "$S3_PORT"
+  printf '  S3-Speicher: https://%s:%s  (SeaweedFS über Caddy, für Browser-Uploads; nur LAN)\n' "$CT_IP" "$S3_PORT"
+  printf '  TLS       : selbstsigniert (CA: %s/tls/ca.crt) – im Browser einmal für Port %s und %s\n' "$APP_DIR" "$HTTPS_PORT" "$S3_PORT"
+  printf '              die Zertifikatswarnung akzeptieren oder die CA importieren (dann auch PWA-Install)\n'
   printf '  Version   : %s (Image ghcr.io/open-pencil/cloud:%s, Upstream %s)\n' "$TARGET_VERSION" "$TARGET_VERSION" "$UPSTREAM_URL"
   printf '  Freigabe  : enrollment=%s, local_editor=on (Editor ohne Konto nutzbar)\n' "$ENROLLMENT"
   if [[ -n "$SMTP_HOST" ]]; then
@@ -1241,10 +1322,10 @@ summary() {
   printf '%sErstes Konto:%s Im Browser unter der URL registrieren, den Bestätigungslink über den\n' "$YW" "$CL"
   printf '  Mailfänger öffnen/anklicken, dann auf dem Proxmox-Host:\n'
   if [[ "$ENROLLMENT" == "approval" ]]; then
-    printf '    pct exec %s -- openpencil-admin approve DEINE@MAIL.DE   # Konto freigeben\n' "$CTID"
-    printf '    pct exec %s -- openpencil-admin grant DEINE@MAIL.DE     # nach dem ersten Login: Deployment-Admin\n' "$CTID"
+    printf '    pct exec %s -- /usr/local/bin/openpencil-admin approve DEINE@MAIL.DE   # Konto freigeben\n' "$CTID"
+    printf '    pct exec %s -- /usr/local/bin/openpencil-admin grant DEINE@MAIL.DE     # nach dem ersten Login: Deployment-Admin\n' "$CTID"
   else
-    printf '    pct exec %s -- openpencil-admin grant DEINE@MAIL.DE     # nach Registrierung/Login: Deployment-Admin\n' "$CTID"
+    printf '    pct exec %s -- /usr/local/bin/openpencil-admin grant DEINE@MAIL.DE     # nach Registrierung/Login: Deployment-Admin\n' "$CTID"
   fi
   if [[ -z "$SMTP_HOST" ]]; then
     printf '\n%sHinweis:%s Ohne eigenen SMTP landen Einladungs- und Bestätigungsmails nur im Mailpit\n' "$YW" "$CL"
@@ -1316,12 +1397,12 @@ update_script() {
   if [[ -n "$OPT_PUBLIC_URL" ]]; then
     new_public_url="${OPT_PUBLIC_URL%/}"
   elif [[ -z "$new_public_url" ]]; then
-    new_public_url="http://${CT_IP}:${APP_PORT}"
-  elif [[ "$new_public_url" =~ ^http://[0-9.]+:${APP_PORT}$ ]]; then
-    new_public_url="http://${CT_IP}:${APP_PORT}"
+    new_public_url="https://${CT_IP}"
+  elif [[ "$new_public_url" =~ ^https?://[0-9.]+(:${APP_PORT})?$ ]]; then
+    new_public_url="https://${CT_IP}"
   fi
   PUBLIC_URL="$new_public_url"
-  S3_ENDPOINT="http://${CT_IP}:${S3_PORT}"
+  S3_ENDPOINT="https://${CT_IP}:${S3_PORT}"
 
   # Enrollment + SMTP: bestehende Werte aus .env, Optionen überschreiben
   ENROLLMENT=$(env_get OPENPENCIL_ENROLLMENT)
@@ -1370,6 +1451,7 @@ update_script() {
 
   pct exec "$CTID" -- mkdir -p "$APP_DIR/seaweedfs"
   write_ct_file "$APP_DIR/docker-compose.yml" <<< "$(compose_template)"
+  write_ct_file "$APP_DIR/Caddyfile" <<< "$(caddyfile_template)"
   write_ct_file "$APP_DIR/.env" <<< "$ENV_CONTENT"
   pct exec "$CTID" -- chmod 600 "$APP_DIR/.env"
   write_ct_file "$APP_DIR/seaweedfs/s3.json" <<< "$(render_s3)"
@@ -1380,10 +1462,11 @@ update_script() {
     write_ct_file "$APP_DIR/openpencil-cloud.toml" <<< "$(render_toml "$PUBLIC_URL" "$S3_ENDPOINT" "$ENROLLMENT" "$(effective_email_from)" "$(effective_smtp_host)" "$(effective_smtp_port)" "$(effective_smtp_secure)")"
   else
     local toml_new
-    # IP-Wechsel in http://<ip>:8787 und http://<ip>:8333 nachziehen
+    # IP-Wechsel / Umstieg auf HTTPS nachziehen: public_url (https://<ip> oder alte
+    # http://<ip>:8787-Form) und S3-Endpoint (https://<ip>:8333 oder alte http-Form).
     toml_new=$(printf '%s\n' "$toml_raw" | LC_ALL=C sed -E \
-      -e "s#http://[0-9]+(\.[0-9]+){3}:${APP_PORT}#http://${CT_IP}:${APP_PORT}#g" \
-      -e "s#http://[0-9]+(\.[0-9]+){3}:${S3_PORT}#http://${CT_IP}:${S3_PORT}#g")
+      -e "s#^public_url = \"https?://[0-9.]+(:${APP_PORT})?\"#public_url = \"https://${CT_IP}\"#" \
+      -e "s#^endpoint = \"https?://[0-9.]+:${S3_PORT}\"#endpoint = \"https://${CT_IP}:${S3_PORT}\"#")
     if [[ -n "$OPT_PUBLIC_URL" ]]; then
       toml_new=$(printf '%s\n' "$toml_new" | toml_set_section_line deployment public_url "\"${PUBLIC_URL}\"")
     fi
@@ -1405,6 +1488,7 @@ update_script() {
   fi
 
   install_helpers_inner
+  ensure_tls_inner
   compose_pull_inner
   setup_systemd_inner
   verify
@@ -1424,7 +1508,7 @@ status_script() {
     pct exec "$CTID" -- systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null && svc="active" || true
     ip=$(get_ct_ip "$CTID")
     if [[ -n "$ip" ]]; then
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${ip}:${APP_PORT}${HEALTH_PATH}" 2>/dev/null || true)
+      code=$(curl -ks -o /dev/null -w '%{http_code}' --max-time 10 "https://${ip}${HEALTH_PATH}" 2>/dev/null || true)
       [[ -n "$code" ]] || code="000"
     fi
     env_raw=$(pct exec "$CTID" -- cat "$APP_DIR/.env" 2>/dev/null || true)
@@ -1440,9 +1524,9 @@ status_script() {
   printf '  Zustand   : %s\n' "$state"
   printf '  Service   : %s (%s)\n' "$svc" "$SERVICE_NAME"
   printf '  IP        : %s\n' "${ip:-<keine>}"
-  printf '  HTTP      : %s → http://%s:%s%s\n' "$code" "${ip:-<ip>}" "$APP_PORT" "$HEALTH_PATH"
+  printf '  HTTP      : %s → https://%s%s\n' "$code" "${ip:-<ip>}" "$HEALTH_PATH"
   printf '  Version   : %s\n' "$ver"
-  printf '  URL       : %s\n' "${pub:-http://${ip:-<ip>}:${APP_PORT}}"
+  printf '  URL       : %s\n' "${pub:-https://${ip:-<ip>}}"
   printf '  Freigabe  : enrollment=%s | Mailpit: http://%s:%s/\n' "$enrol" "${ip:-<ip>}" "$MAILPIT_PORT"
   [[ "$state" == "running" && "$svc" == "active" && "$code" == "200" ]] || exit 1
 }
@@ -1639,15 +1723,17 @@ main() {
   create_container
   wait_for_container
 
-  PUBLIC_URL="${OPT_PUBLIC_URL:-http://${CT_IP}:${APP_PORT}}"
+  PUBLIC_URL="${OPT_PUBLIC_URL:-https://${CT_IP}}"
   PUBLIC_URL="${PUBLIC_URL%/}"
-  S3_ENDPOINT="http://${CT_IP}:${S3_PORT}"
+  S3_ENDPOINT="https://${CT_IP}:${S3_PORT}"
 
   install_docker_inner
+  ensure_tls_inner
 
   msg_info "Schreibe Compose-Stack, Konfiguration und Helfer nach ${APP_DIR}"
   pct exec "$CTID" -- mkdir -p "$APP_DIR/seaweedfs"
   write_ct_file "$APP_DIR/docker-compose.yml" <<< "$(compose_template)"
+  write_ct_file "$APP_DIR/Caddyfile" <<< "$(caddyfile_template)"
   write_ct_file "$APP_DIR/openpencil-cloud.toml" <<< "$(render_toml "$PUBLIC_URL" "$S3_ENDPOINT" "$ENROLLMENT" "$(effective_email_from)" "$(effective_smtp_host)" "$(effective_smtp_port)" "$(effective_smtp_secure)")"
   write_ct_file "$APP_DIR/seaweedfs/s3.json" <<< "$(render_s3)"
   build_fresh_env
