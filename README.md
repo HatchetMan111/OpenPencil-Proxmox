@@ -139,18 +139,88 @@ Backup-Restore ist nur mit gestoppten Schreibzugriffen konsistent (kurzer Wartun
 
 ## Produktiv nutzen – Schritt für Schritt
 
-1. **Vorbereiten:** Snapshot/Backup der bestehenden CTs/VMs bzw. PVE-Konfiguration; freien Storage mit Reserve prüfen (`pvesm status`), ggf. Platz schaffen oder `--storage`/`--disk` explizit setzen (bei fast vollem Pool greift die 25-%-Reserve-Regel und der Installer bricht ab).
-2. **Installieren:** One-Liner oben; bei Bedarf `--id`, `--enrollment`, `--ip/--gateway` (statische IP empfohlen, damit `public_url` stabil bleibt), `--ct-password`.
-3. **Erster Login:** URL/Ports/CTID aus der Summary notieren; Zertifikatswarnung akzeptieren (443 + 8333) oder CA importieren; Konto registrieren, Mail über Mailpit bestätigen, `approve`/`grant` wie oben.
-4. **E-Mail:** Ohne eigenen SMTP landen alle Mails (Bestätigungen, Einladungen, Passwort-Reset) nur im Mailpit. Für echten Versand `--update --smtp-host … --smtp-from …` (STARTTLS auf 587; `--smtp-secure` für 465). Mailpit danach im LAN belassen oder per Firewall schließen.
-5. **Netzwerk/Firewall:** 443 und 8333 nur im LAN erreichbar lassen; 8333 (S3) wird direkt vom Browser angesprochen und darf nicht per Proxy-Pfad verbogen werden. Kein Port ins Internet freigeben; für Fernzugriff VPN/Tailscale oder Reverse Proxy mit echtem Zertifikat + `--public-url`.
-6. **Konfigurieren:** `/opt/openpencil/openpencil-cloud.toml` liegt im CT (Rechte 644). Häufige Anpassungen: `[deployment.branding]` (Name/Logo/Hilfe-Link), `[legal]` (Terms-/Privacy-URLs, Mindestalter, Abuse-Adresse), `[authentication.enrollment] mode`, `[oauth] enabled = true` (MCP/Apps), `[community] workspace = "…"` (öffentliche Galerie; vorher `trusted_proxies` setzen), `[error_tracking]` (standardmäßig aus). Nach Änderungen: `pct exec <CTID> -- systemctl restart openpencil`.
-7. **Backup & Restore-Test:** `openpencil-backup` ausführen, Dateien vom CT wegsichern, einmal in eine Test-Instanz/den laufenden Stack zurückspielen (Schritte oben) und Login/Dokument prüfen.
-8. **Updates:** `--update` monatlich oder bei neuen Releases; vorher Backup. Danach Login + Dokument öffnen prüfen.
-9. **Monitoring/Reboot:** `--status` prüfen; `pct reboot <CTID>` → nach ~30–60 s ist `/ready` wieder 200 (onboot=1). Logs: `pct exec <CTID> -- journalctl -u openpencil -n 100`, `cd /opt/openpencil && docker compose logs --tail 100`.
-10. **Sicherheit:** `.env`/`smtp.env` (600) und `tls/server.key` schützen; CT-Root-Passwort ändern (`pct exec <CTID> -- passwd`); Mailpit und S3-Port nur LAN; keine Fremd-Tracker/Analytics im Stack (SeaweedFS-Telemetrie mit `-telemetry=false` aus, OpenPencil-Error-Tracking nicht konfiguriert).
-11. **Deinstallation:** vorher Backup; `--uninstall --id <CTID> --yes` entfernt CT inkl. Datenvolumes; Snapshots/Backups auf dem Host separat löschen.
-12. **Rechtliches:** siehe unten.
+> **Kurzfassung:** `https://<CT-IP>/` öffnen → anmelden → Workspace → **Design** / **Board** / **Slides** → gestalten → **Share** für Team und Links → **File → Show version history** für Stände → **Export** / **Code**-Tab für die Übergabe. Die Oberfläche ist englisch; ausführliches Upstream-Handbuch: [openpencil.dev/user-guide](https://openpencil.dev/user-guide/) und [openpencil.dev/cloud](https://openpencil.dev/cloud/).
+
+**In 15 Minuten vom Server zum ersten Team-Design:**
+
+1. `https://<CT-IP>/` öffnen (Zertifikatswarnung für 443 + 8333 akzeptieren oder CA importieren), **Create an account** → Bestätigungsmail öffnen (Mailpit oder echtes Postfach) → auf dem Host `openpencil-admin approve` + `grant` (siehe „Erstes Konto & Admin“).
+2. Home → **+** neben **OpenPencil Cloud** → Team-Workspace anlegen → **Members** → Kollegen als **Editor** einladen.
+3. Im Workspace **Design** anklicken → Frame/Rechteck/Text bauen, Auto Layout (`⇧A`), Komponenten; KI-Chat mit eigenem Schlüssel über **Set up AI** (`Strg/Cmd+J`).
+4. **Share** → Link kopieren (Standard: Gäste nur ansehen) oder Kollegen zum Bearbeiten einladen.
+5. **File → Save to version history…** → „Entwurf 1“ benennen; **File → Show version history** zeigt Autosaves und benannte Stände.
+6. **Export** (PNG/SVG/PDF/PPTX/JSX/Tailwind) oder **Code**-Tab → Übergabe an Entwicklung; für Automation Webhook oder CLI.
+
+### 1. Server einmal produktiv einrichten (PVE-Admin)
+
+Vor der Installation: Snapshot/Backup der bestehenden CTs/VMs bzw. PVE-Konfiguration anlegen und freien Storage mit Reserve prüfen (`pvesm status`); bei fast vollem Pool `--storage`/`--disk` explizit setzen oder Platz schaffen.
+
+1. **Feste Adresse:** statische IP (`--ip/--gateway`) oder eigener Reverse Proxy mit echtem Zertifikat (`--public-url https://design.example.de`). Die lokale CA `/opt/openpencil/tls/ca.crt` auf den Clients importieren – dann keine Warnungen, Service Worker/PWA und Desktop-App funktionieren sauber. Ports **443** und **8333** müssen vom Browser erreichbar sein.
+2. **E-Mail:** echten SMTP nachrüsten (`--update --smtp-host … --smtp-from …`). Ohne SMTP landen Bestätigungen, Einladungen und Passwort-Resets nur in Mailpit (`http://<CT-IP>:8025/`) – Eingeladene bekommen keine Mail; den Einladungslink dann aus dem Dialog kopieren.
+3. **Konten-Politik:** in `/opt/openpencil/openpencil-cloud.toml` unter `[authentication.enrollment] mode`: `approval` (Default – jedes neue Konto wird freigegeben, gut für Teams), `open` (Self-Signup) oder `closed`. Danach `pct exec <CTID> -- systemctl restart openpencil`.
+4. **Erster Admin:** Konto in der UI registrieren, Mail bestätigen, `openpencil-admin approve <mail>` und nach dem ersten Login `openpencil-admin grant <mail>` (voller Pfad `/usr/local/bin/openpencil-admin`, weil `pct exec` `/usr/local/bin` nicht im PATH hat).
+5. **Server-Admin ≠ Workspace-Admin:** Server-Admins sehen `/admin` (Übersicht, **Access requests**, Reports, Dokumente, Personen, **Email delivery**, Aktivität) und können per `grant` weitere Server-Admins ernennen. Workspace-Admins verwalten nur ihren Workspace (Mitglieder, Einstellungen, Webhooks).
+6. **Name und Recht:** in der TOML `[deployment.branding]` (`name`, `logo_url`, `help_url`) und `[legal]` (`terms_url`, `privacy_url`, `abuse_email`, `minimum_age`, optional `require_acceptance = true` + `terms_version`) setzen.
+7. **Routine:** Backup-Job (`openpencil-backup`), monatliches `--update`, `--status`, Root-Passwort ändern (`pct exec <CTID> -- passwd`), `.env`/`smtp.env`/`tls/server.key` schützen, 8025 und 8333 nur im LAN erreichbar lassen.
+
+### 2. Team, Rollen und Freigaben
+
+- **Workspace = Team-Ordner.** Jedes Konto startet mit einem eigenen Workspace. Team-Workspace auf Home über **+** neben **OpenPencil Cloud** anlegen (man wird Admin). Im Workspace-Kopf **Members** → E-Mail + Rolle **Admin** / **Editor** / **Viewer** → **Invite**. Eingeladene öffnen den Mail-Link, registrieren sich ggf. (bei `approval` gibt ein Admin frei) und klicken **Join workspace**. Einladungen laufen nach 7 Tagen ab; **Invited** → **Resend** schickt einen neuen Link.
+- **Rollen:** **Server-Admin** (Konsole `/admin`, Personen/Zugriffsanfragen/Reports, `openpencil-admin grant`) → **Workspace-Admin** (Mitglieder, Einstellungen, Webhooks) → **Editor** (Dokumente ändern) → **Viewer** (nur lesen).
+- **Dokument freigeben:** Dokument öffnen → **Share** → E-Mail + **Can edit** / **Can view** → **Invite**; oder **General access → Anyone with the link**. Standard dieser Installation: Links sind **nur Ansicht** für Gäste ohne Konto (`guest_view = true`, `guest_edit = false`); Bearbeiten erfordert Anmeldung als Mitglied. **Reset link** macht den alten Link ungültig, **Only people with access** schaltet Links ganz ab.
+- **Gäste-Bearbeitung** (nur bei Bedarf): `[entitlements.sharing] guest_edit = true` in der TOML. Gäste ohne Konto speichern nie selbst; ein angemeldetes Mitglied speichert für sie.
+- **Aufräumen:** Mitglied unter **Members** entfernen; Konto löschen unter **Account settings → Profile → Delete account** (vorher **Download all**); der letzte Workspace-Admin muss erst ein anderes Mitglied zum Admin machen.
+
+### 3. Täglich arbeiten: Dokumente, Gestaltung, Versionen
+
+- **Home:** **Recent**, Workspaces, **Shared with you**, **Trash** (30 Tage, `[documents] retention_days = 30`), **Storage** (S3-Bucket) und die Buttons **Design**, **Board**, **Slides** (Doku: „New design“). Cloud-Dokumente speichern automatisch und öffnen auf jedem Gerät nach Anmeldung unter derselben Server-Adresse.
+- **Anlegen/Importieren:** Neues Dokument über **Design** / **Board** / **Slides** im Workspace. Bestehende Datei: **File → Save to…** → Workspace (zuletzt genutzter Ort zuerst). **`.fig`** ist das native, Figma-kompatible Format; `.pen` und `.sketch` werden geöffnet und als `.fig` gespeichert; **File → Open from URL** holt Webseiten als Layer; **File → Place** legt Bilder, SVG, HTML oder Lottie ab.
+- **Desktop-App (optional):** **Settings → Cloud → Connect a server → Your team's server** → `https://<CT-IP>`; Zertifikat muss im System vertraut sein. Die Desktop-App kann zusätzlich offline arbeiten („Saved on this device“) und Coding-Agenten nutzen; der Browser ist online-only.
+- **Gestalten (Figma-Kürzel, `⌘` = Cmd auf dem Mac bzw. Ctrl unter Windows/Linux, `⌥` = Alt/Option, `⇧` = Shift):** `V` Auswahl, `F`/`A` Frame, `R` Rechteck, `O` Ellipse, `T` Text, `P` Stift, `C` Kommentar, `⇧A` Auto Layout, `⌥⌘K` Komponente, `⇧⌘K` Komponentensatz, `⌘J` KI-Chat, `⌘1` Zoom to Fit, `⌘R` umbenennen, `⌘S` speichern. **Auto Layout** (Flex + CSS Grid), **Components/Variants/Behaviours**, **Variables & Modes** (Design-Tokens, Light/Dark) und **Component Libraries** (aus einer Datei veröffentlichen, in anderen Dokumenten nutzen) bilden das Design-System. Ohne Auswahl zeigt das Design-Panel Dokument-Einstellungen (Statuses, Variablen, Komponenten, Kompression).
+- **Prüfen & Status:** **Lint**-Tab (Kontrast, Touch-Ziele, ungebundene Farben, Abstände) mit Markern direkt auf der Canvas; **Status** für Section/Frame/Komponente setzen (Start: *Ready for dev*, *Completed*; Presets *Figma handoff*, *Simple* mit Draft/In progress/Done, *Design review*). Der **Code**-Tab zeigt JSX/HTML/Vue/React für die Auswahl, mit CSS oder Tailwind.
+- **Versionen:** **File → Save to version history…** benennt den aktuellen Stand; **File → Show version history** listet Autosaves und benannte Versionen (nur lesbar) mit **Restore this version**, **Duplicate**, **Copy link** (Link auf genau diese Version), Filter alle/meine/Autosaves. Bei Konflikten („Changed in two places“, z. B. offline bearbeitet) wählt man **Keep both**, **Use the Cloud version** oder **Replace it with your version**.
+- **Papierkorb:** Löschen verschiebt nach **Trash** (30 Tage, **Restore** möglich); endgültig löschen können Owner und Workspace-Admins. Dokumente im Trash zählen weiter zum Speicher.
+
+### 4. Zusammenarbeit
+
+- **Live-Session:** Ein geöffnetes Cloud-Dokument ist eine gemeinsame Session – Cursor, Auswahl, Änderungen und **Kommentare** (`C`, Mentions) erscheinen sofort; ein Client speichert für alle. **Follow** per Klick auf den Avatar. Wer nur ansehen darf, sieht „View only“.
+- **Einladen oder Link:** **Share** → Personen mit **Can edit**/**Can view** oder **Anyone with the link** (Standard nur Ansicht); siehe Abschnitt 2.
+- **P2P-Raum ohne Server:** **Share → Share this file** kopiert einen WebRTC-Raumlink – ohne Konto, Datei lebt auf den Rechnern der Teilnehmenden (Raum nur offen, solange jemand mit der Datei online ist), mit Sprache und Follow. Für schnelle Abstimmungen; als Ablage dient Cloud.
+- **Webhooks (Workspace-Admin):** **Members → Webhooks** → Ziel-URL + Ereignisse (`document.changed`, `version.created`, `status.changed`, `comment.created`, `member.added` …), signierte HTTP-POSTs (Standard Webhooks, Retries, **Send test**, **Recent deliveries**). Öffentlich erreichbar per HTTPS; für LAN-Empfänger in der TOML `[webhooks] allow_private_addresses = true` setzen.
+
+### 5. KI und Automatisierung produktiv nutzen
+
+- **KI-Chat im Editor:** `Strg/Cmd+J` oder **AI**-Tab; 100+ Werkzeuge erstellen/ändern Layer, Layouts, Komponenten, Variablen und Exporte. Vorher auswählen, was gemeint ist (Auswahl ist Kontext); **Plan**-Modus schreibt zuerst eine Spec auf die Canvas, **Build** setzt sie um. **Review** prüft Designs; Bilder anhängen braucht ein Vision-Modell; jede KI-Änderung ist einzeln rückgängig.
+- **Eigener KI-Schlüssel (BYOK, Standardweg hier):** **Settings → Models → Run guided setup** → Anbieter mit eigenem Key (OpenRouter, Anthropic, OpenAI, Google AI, DeepSeek …). Im Browser funktionieren nur Anbieter, die CORS erlauben; die Desktop-App erreicht alle. Keys liegen im Browser verschlüsselt bzw. im System-Schlüsselspeicher. **Serverseitiges Cloud-AI-Guthaben ist im Installer nicht eingerichtet** (braucht Services-Server + `[services]`/`[entitlements.services]`, siehe Upstream-Doku).
+- **Coding-Agenten (nur Desktop-App):** Claude Code, Codex, Gemini CLI, Cursor, OpenCode, Pi … in **Settings → Models → Run guided setup**; der MCP-Server (`npm install -g @open-pencil/mcp`) und fehlende Adapter werden dort geprüft bzw. per **Install adapter** nachinstalliert. Sie arbeiten über den lokalen MCP-Server auf der geöffneten Datei.
+- **MCP/Connected Apps über den Server (optional):** `[oauth]` mit `enabled = true` in die TOML (dann Restart) → Account-Seite zeigt **Connected apps**, Endpoint `https://<CT-IP>/mcp`. In ChatGPT/Claude/Grok als Custom Connector mit `/mcp` eintragen und Workspace freigeben; Claude Code: `claude mcp add --transport http openpencil https://<CT-IP>/mcp`, Codex: `codex mcp add openpencil --url https://<CT-IP>/mcp`.
+- **Skripte/CI:** Account-Seite (Server-Menü → **Account and security**) → **Access tokens** → Token (Read-only oder Read+Write, 30/90/365 Tage) anlegen, einmal kopieren, Aufruf mit `Authorization: Bearer <token>`. Lokal: `npm install -g @open-pencil/cli` → `openpencil tree|find|query|export|convert|import|lint|analyze|tokens|eval|variables design.fig …`, z. B. `openpencil export design.fig -f tailwind-jsx` oder `openpencil tokens design.fig --format tailwind`.
+
+### 6. Übergabe an die Entwicklung
+
+- Status **Ready for dev** setzen, benannte Version speichern (z. B. „Release 1.2“), Versionslink teilen; **Export** (PNG/SVG/PDF/PPTX/Lottie/draw.io) oder **Code**-Tab / „Copy as JSX“/Tailwind; per CLI Stapel-Export, Lint und Tokens erzeugen; Webhook `status.changed` oder `document.changed` startet Export/Build; MCP/Coding-Agenten lesen den Workspace direkt. `.fig` bleibt Figma-kompatibel (Roundtrip mit Figma).
+
+### 7. Betrieb, Sicherheit und optionale Schalter
+
+- **Routine:** vor Updates `openpencil-backup`; Update über den One-Liner `--update`; `--status`; Logs `pct exec <CTID> -- journalctl -u openpencil -n 100` und `cd /opt/openpencil && docker compose logs --tail 100`; Health `GET /ready`. Quoten in der TOML: `[entitlements.storage] maximum_bytes` (Default 1 TB), `[entitlements.documents] maximum_file_bytes` (1 GB), `[entitlements.collaboration] maximum_participants` (100).
+- **Zugriff:** 443/8333/8025 nur LAN; von außen nur Reverse Proxy mit echtem TLS + `--public-url` (für Community/Embeds zusätzlich `[authentication.trusted_proxies]` sauber setzen). Konto-Seite: **Sign-in and security** (MFA/TOTP, Passkeys), **Sessions** prüfen/abmelden, **Access tokens** widerrufen. Admin-Konsole zeigt Admins Dokumente/Thumbnails – in die Datenschutzerklärung aufnehmen.
+- **Optionale TOML-Schalter** in `/opt/openpencil/openpencil-cloud.toml` (danach `pct exec <CTID> -- systemctl restart openpencil`):
+
+| Ziel | Einstellung |
+|---|---|
+| Nur angemeldete Nutzer, keine Gast-Links | `[deployment] local_editor = false`; `[entitlements.sharing] guest_view = false` (optional zusätzlich `guest_presence = false`) |
+| Gäste dürfen Link-Dokumente bearbeiten | `[entitlements.sharing] guest_edit = true` |
+| Dokumente in Wiki/Intranet einbetten | `[deployment.embedding] enabled = true` und `allowed_origins = ["https://wiki.example.com"]` |
+| Apps/MCP (`/mcp`, Connected Apps) | `[oauth] enabled = true` |
+| Webhooks an LAN-Adressen | `[webhooks] allow_private_addresses = true` |
+| Öffentliche Community-Galerie | `[community] workspace = "<Workspace-ID>"` (vorher `[authentication.trusted_proxies]` konfigurieren) |
+| KI über eigenen Services-Server | `[services] endpoint = "https://…"` + `[entitlements.services] enabled = true` (Upstream `openpencil-services`, nicht Teil des Installers) |
+
+### 8. Aufräumen und Deinstallation
+
+- **Trash:** **Restore** oder **Delete forever** (endgültig nur Owner/Workspace-Admin); ein Workspace lässt sich erst löschen, wenn keine Dokumente mehr darin sind (Trash zählt mit).
+- **Mitglieder/Konten:** unter **Members** entfernen bzw. **Profile → Delete account** (vorher **Download all**).
+- **Server:** vorher Backup + Snapshot, dann `--uninstall --id <CTID> --yes` (löscht CT inklusive Datenvolumes).
+- **Rechtliches:** siehe Abschnitt „Rechtliches“.
 
 ## Bekannte Stolpersteine
 
@@ -167,7 +237,7 @@ Backup-Restore ist nur mit gestoppten Schreibzugriffen konsistent (kurzer Wartun
 | TOML nach Update | eigene Anpassungen bleiben erhalten; nur IP-Formen/Enrollment/SMTP-Flags werden gepatcht | Änderungen direkt in der TOML sind ok; Backup `.bak` liegt daneben |
 | `pct exec` PATH | `/usr/local/bin` fehlt im PATH | `pct exec <CTID> -- /usr/local/bin/openpencil-admin …` |
 | Standalone-Admin | kein `create user` in der CLI | Konto in der UI registrieren, Mail bestätigen, dann `approve`/`grant` |
-| SeaweedFS-Telemetrie | sendet sonst alle 24 h anonyme Cluster-Statistiken | im Compose mit `-telemetry=false` abgeschaltet |
+| SeaweedFS-Telemetrie | sendet sonst alle 24 h anonyme Cluster-Statistiken | im Compose mit `-master.telemetry=false` abgeschaltet |
 
 ## Sicherheitshinweis
 
@@ -194,5 +264,5 @@ Getestet am **2026-12-30** auf **ProxSmartHome** (Proxmox VE 9.1.1, Kernel 6.17.
 - **Dieser Installer:** MIT-Lizenz, siehe [LICENSE](LICENSE). Keine Affilierung mit dem OpenPencil-Projekt.
 - **Upstream:** [open-pencil/open-pencil](https://github.com/open-pencil/open-pencil) – Editor/Repository unter MIT (Copyright 2026 Danila Poyarkov and OpenPencil contributors); OpenPencil Cloud (`packages/cloud` und die ausgelieferten Cloud-Seiten) unter Apache License 2.0. `deploy/docker-compose.yml` und `deploy/openpencil-cloud.toml.tpl` sind von `packages/cloud/deploy/` abgeleitet (Apache-2.0) und entsprechend gekennzeichnet.
 - **Drittkomponenten (Container-Images):** `ghcr.io/open-pencil/cloud` (Apache-2.0), PostgreSQL 17 (PostgreSQL License), SeaweedFS 4.41 (Apache-2.0), Caddy 2.10 (Apache-2.0), Mailpit (MIT), amazon/aws-cli (Apache-2.0), Docker CE (Apache-2.0), Debian 13 (diverse freie Lizenzen). Lizenzen der Images liegen jeweils im Image; Weitergabe/Änderungen nur im Rahmen der jeweiligen Lizenz.
-- **Datenschutz:** Der Installer und der Stack senden keine Telemetrie, keine Analytics, keine externen Fonts/CDNs. SeaweedFS-Telemetrie ist abgeschaltet (`-telemetry=false`), Mailpit-Versionscheck aus. OpenPencil Cloud sendet nichts, solange `[error_tracking]` nicht konfiguriert ist (Template: nicht konfiguriert). Dokumente, Konten und Sitzungen bleiben im Container/Volume des Betreibers. Konten können in der Konsole/Account-Seite gelöscht werden; Backups enthalten personenbezogene Daten und sind entsprechend zu schützen.
+- **Datenschutz:** Der Installer und der Stack senden keine Telemetrie, keine Analytics, keine externen Fonts/CDNs. SeaweedFS-Telemetrie ist abgeschaltet (`-master.telemetry=false`), Mailpit-Versionscheck aus. OpenPencil Cloud sendet nichts, solange `[error_tracking]` nicht konfiguriert ist (Template: nicht konfiguriert). Dokumente, Konten und Sitzungen bleiben im Container/Volume des Betreibers. Konten können in der Konsole/Account-Seite gelöscht werden; Backups enthalten personenbezogene Daten und sind entsprechend zu schützen.
 - **Öffentlicher/gewerblicher Betrieb:** Impressum, Datenschutzerklärung, ggf. AVV und Löschkonzept sind Aufgabe des Betreibers (keine Rechtsberatung).
