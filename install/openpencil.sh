@@ -763,6 +763,7 @@ services:
       - -s3
       - -s3.port=8333
       - -s3.config=/etc/seaweedfs/s3.json
+      - -telemetry=false
     volumes:
       - openpencil-storage:/data
       - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
