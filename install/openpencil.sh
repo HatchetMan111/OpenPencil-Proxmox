@@ -683,6 +683,20 @@ OPENPENCIL_CLOUD_SMTP_USER=${SMTP_USER}
 OPENPENCIL_CLOUD_SMTP_PASSWORD=${SMTP_PASSWORD}"
 }
 
+# SMTP-Zugangsdaten nur an den Container geben, wenn gesetzt (optionale env_file).
+write_smtp_env() {
+  if [[ -n "$SMTP_USER" || -n "$SMTP_PASSWORD" ]]; then
+    local content
+    content="# SMTP-Zugangsdaten für OpenPencil Cloud (nur bei eigenem SMTP mit Login)
+OPENPENCIL_CLOUD_SMTP_USER=${SMTP_USER}
+OPENPENCIL_CLOUD_SMTP_PASSWORD=${SMTP_PASSWORD}"
+    write_ct_file "$APP_DIR/smtp.env" <<< "$content"
+    pct exec "$CTID" -- chmod 600 "$APP_DIR/smtp.env"
+  else
+    pct exec "$CTID" -- rm -f "$APP_DIR/smtp.env"
+  fi
+}
+
 # ── Eingebettete Deploy-Vorlagen (Quelle: deploy/ im Repo) ──────────────────
 compose_template() {
 cat <<'YAML'
@@ -700,14 +714,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # Nur vorhanden, wenn eigener SMTP mit Benutzer/Passwort konfiguriert ist
+    # (leere Werte lehnt OpenPencil Cloud bei der Konfigurationsvalidierung ab).
+    env_file:
+      - path: ./smtp.env
+        required: false
     environment:
       OPENPENCIL_CLOUD_CONFIG: /etc/openpencil/openpencil-cloud.toml
       DATABASE_URL: postgresql://openpencil:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD in .env setzen}@postgres:5432/openpencil
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET in .env setzen}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID in .env setzen}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY in .env setzen}
-      OPENPENCIL_CLOUD_SMTP_USER: ${OPENPENCIL_CLOUD_SMTP_USER:-}
-      OPENPENCIL_CLOUD_SMTP_PASSWORD: ${OPENPENCIL_CLOUD_SMTP_PASSWORD:-}
     ports:
       - '8787:8787'
       - '8333:8333'
@@ -1355,6 +1372,7 @@ update_script() {
   write_ct_file "$APP_DIR/.env" <<< "$ENV_CONTENT"
   pct exec "$CTID" -- chmod 600 "$APP_DIR/.env"
   write_ct_file "$APP_DIR/seaweedfs/s3.json" <<< "$(render_s3)"
+  write_smtp_env
 
   if [[ -z "$toml_raw" ]]; then
     msg_info "Keine openpencil-cloud.toml gefunden – erzeuge sie neu."
@@ -1634,6 +1652,7 @@ main() {
   build_fresh_env
   write_ct_file "$APP_DIR/.env" <<< "$ENV_CONTENT"
   pct exec "$CTID" -- chmod 600 "$APP_DIR/.env"
+  write_smtp_env
 
   install_helpers_inner
   compose_pull_inner

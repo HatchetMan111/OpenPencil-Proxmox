@@ -752,6 +752,7 @@ assert_fcontains "$HS/ct_150.create" "debian-13-standard_13.6-1_amd64.tar.zst"
 assert_fcontains "$HS/ct_150.create" "ip=dhcp"
 if [[ "$(cat "$HS/ct_150.onboot" 2>/dev/null)" == "1" ]]; then pass "onboot=1 nach pct set"; else fail "onboot nicht 1"; fi
 assert_file "$ENV_MOCK"
+assert_no_file "$MK/opt/openpencil/smtp.env"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_CLOUD_VERSION=0.19.0"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_ENROLLMENT=approval"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_PUBLIC_URL=http://10.120.5.42:8787"
@@ -837,6 +838,11 @@ assert_fcontains "$TOML_MOCK" 'from = "OpenPencil <design@example.de>"'
 assert_fcontains "$TOML_MOCK" 'host = "smtp.example.de"'
 assert_fcontains "$TOML_MOCK" 'port = 465'
 assert_fcontains "$TOML_MOCK" 'secure = true'
+assert_file "$MK/opt/openpencil/smtp.env"
+assert_fcontains "$MK/opt/openpencil/smtp.env" "OPENPENCIL_CLOUD_SMTP_USER=mailer"
+assert_fcontains "$MK/opt/openpencil/smtp.env" "OPENPENCIL_CLOUD_SMTP_PASSWORD=SmTpPass123"
+if [[ "$(stat -c '%a' "$MK/opt/openpencil/smtp.env" 2>/dev/null)" == "600" ]]; then pass "smtp.env Rechte 600"; else fail "smtp.env Rechte nicht 600"; fi
+assert_no_calls "OPENPENCIL_CLOUD_SMTP_USER: \${"
 assert_no_fcontains "$TOML_MOCK" "%%PUBLIC_URL%%"
 assert_no_fcontains "$TOML_MOCK" "%%S3_ENDPOINT%%"
 assert_no_fcontains "$TOML_MOCK" "%%SMTP_HOST%%"
@@ -982,6 +988,9 @@ assert_fcontains "$ENV_MOCK" "OPENPENCIL_ENROLLMENT=open"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_SMTP_HOST=mail.example.de"
 assert_fcontains "$ENV_MOCK" "OPENPENCIL_CLOUD_SMTP_USER=u1"
 assert_fcontains "$ENV_MOCK" "CUSTOM_SETTING=keepme"
+assert_file "$MK/opt/openpencil/smtp.env"
+assert_fcontains "$MK/opt/openpencil/smtp.env" "OPENPENCIL_CLOUD_SMTP_USER=u1"
+assert_fcontains "$MK/opt/openpencil/smtp.env" "OPENPENCIL_CLOUD_SMTP_PASSWORD=p1"
 
 t "Update mit --public-url und gepinnter Version"
 ec=$(run_installer --non-interactive --update --id 150 --public-url https://pencil.example.de --version 0.19.0); assert_exit 0 "$ec"
