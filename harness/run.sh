@@ -1113,6 +1113,7 @@ ec=$(run_installer --uninstall --id 150 --yes); assert_exit 0 "$ec"
 assert_out "entfernt"
 assert_no_file "$HS/ct_150.status"
 assert_calls 1 "pct destroy 150 --purge"
+assert_no_calls "pct stop 150 --timeout"
 
 t "Uninstall: unbekannter CT"
 ec=$(run_installer --uninstall --id 150 --yes); assert_exit 1 "$ec"
@@ -1139,6 +1140,7 @@ assert_out "benötigt --yes"
 t "--force mit --yes → neu installieren"
 ec=$(run_installer --non-interactive --force --yes --id 150); assert_exit 0 "$ec"
 assert_out "entfernt – Neuinstallation folgt"
+assert_no_calls "pct stop 150 --timeout"
 if [[ "$(cat "$HS/create_count" 2>/dev/null)" == "2" ]]; then pass "pct create erneut (count=2)"; else fail "create_count=$(cat "$HS/create_count" 2>/dev/null)"; fi
 assert_file "$HS/ct_150.create"
 

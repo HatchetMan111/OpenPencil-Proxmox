@@ -507,6 +507,19 @@ ct_run() {
   pct exec "$CTID" -- bash -c "$script" -- "$@"
 }
 
+ct_stop_hard() {
+  # pct stop kennt kein --timeout (nur pct shutdown); stoppen und auf Status warten.
+  local i st
+  pct stop "$CTID" >/dev/null 2>&1 || true
+  for (( i = 1; i <= 30; i++ )); do
+    st=$(pct status "$CTID" 2>/dev/null || true)
+    [[ "$st" != *running* ]] && return 0
+    sleep 1
+  done
+  msg_err "Container ${CTID} ließ sich nicht stoppen – bitte manuell prüfen (pct status ${CTID})."
+  return 1
+}
+
 # ── Storage: Thin-Pools zuerst, aber nur mit Reserve ────────────────────────
 pvesm_rows() {
   pvesm status --content rootdir 2>/dev/null | LC_ALL=C awk '
@@ -1550,7 +1563,7 @@ uninstall_script() {
     [[ "$answer" =~ ^[jJyY]$ ]] || { msg_info "Abgebrochen."; exit 0; }
   fi
   if container_running; then
-    pct stop "$CTID" --timeout 60 || true
+    ct_stop_hard || exit 1
   fi
   pct destroy "$CTID" --purge
   msg_ok "Container ${CTID} (${APP_NAME}) entfernt."
@@ -1695,7 +1708,7 @@ main() {
         die "--force im non-interactive Modus benötigt --yes."
       fi
       local forced_id="$CTID"
-      pct stop "$CTID" --timeout 60 2>/dev/null || true
+      ct_stop_hard || exit 1
       pct destroy "$CTID" --purge
       msg_ok "Alter Container ${forced_id} entfernt – Neuinstallation folgt."
       CTID="$forced_id"
