@@ -1180,7 +1180,8 @@ verify() {
   fi
 
   if (( health )); then
-    root_code=$(curl -sL -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/" 2>/dev/null || true)
+    # Browser senden Accept: text/html – ohne diesen Header liefert / den API-404 (Editor-Fallback nur für HTML).
+    root_code=$(curl -sL -H "Accept: text/html" -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/" 2>/dev/null || true)
     case "$root_code" in
       200) msg_ok "Oberfläche: http://${CT_IP}:${APP_PORT}/ → HTTP 200" ;;
       *) msg_err "Oberfläche antwortet mit HTTP ${root_code:-000} (erwartet 200)."; ok=0 ;;
