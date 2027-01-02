@@ -777,6 +777,11 @@ services:
       - -s3.port=8333
       - -s3.config=/etc/seaweedfs/s3.json
       - -master.telemetry=false
+      # 128 MB statt 1 GB pro Volume: auf kleinen Disks bleiben so genug
+      # Volume-Slots für Bucket-Collection UND Filer-Metadaten (Default-
+      # Collection). Mit 1-GB-Volumes auf 8-GB-Disk waren alle 4 Slots vom
+      # Bucket belegt -> Filer-Log-Schreibfehler, S3 und /ready hingen.
+      - -master.volumeSizeLimitMB=128
     volumes:
       - openpencil-storage:/data
       - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro

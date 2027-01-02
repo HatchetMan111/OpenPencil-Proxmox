@@ -773,6 +773,7 @@ if /bin/grep -qE '^S3_ACCESS_KEY_ID=op.{16,}$' "$ENV_MOCK"; then pass "S3-Access
 if /bin/grep -qE '^S3_SECRET_ACCESS_KEY=.{30,}$' "$ENV_MOCK"; then pass "S3-Secret generiert"; else fail "S3-Secret fehlt"; fi
 if [[ "$(stat -c '%a' "$ENV_MOCK" 2>/dev/null)" == "600" ]]; then pass ".env Rechte 600"; else fail ".env Rechte nicht 600"; fi
 assert_same_file "$COMPOSE_MOCK" "$ROOT/deploy/docker-compose.yml"
+assert_fcontains "$COMPOSE_MOCK" "-master.volumeSizeLimitMB=128"
 assert_same_file "$MK/opt/openpencil/Caddyfile" "$ROOT/deploy/Caddyfile"
 assert_file "$MK/opt/openpencil/tls/server.crt"
 assert_file "$MK/opt/openpencil/tls/server.key"
